@@ -31,9 +31,11 @@ import type { ResolvedNotifyConfig } from '../config.js'
 import type { JobTracker } from '../jobs.js'
 import { StateTracker } from '../state-tracker.js'
 import { STATE_FILE } from './consts.js'
-import { SessionStore } from './session-store.js'
+import type * as sessionStoreTypes from './session-store.js'
 import type { DashboardState } from './state-store.js'
 import { readState } from './state-store.js'
+
+let sessionStoreModule: typeof sessionStoreTypes
 
 function writeState(state: DashboardState): void {
   writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8')
@@ -80,6 +82,9 @@ function makeFakePi(): FakePi {
         listeners.set(event, set)
       }
       set.add(listener)
+      return () => {
+        set.delete(listener)
+      }
     },
     events: {
       on(event, listener) {
@@ -143,8 +148,11 @@ const META = {
   projectName: 'test-project',
 }
 
-function makeStore(pi: FakePi, stateTracker: FakeStateTracker): SessionStore {
-  const store = new SessionStore(
+function makeStore(
+  pi: FakePi,
+  stateTracker: FakeStateTracker,
+): sessionStoreTypes.SessionStore {
+  const store = new sessionStoreModule.SessionStore(
     pi as unknown as ExtensionAPI,
     stateTracker as unknown as StateTracker,
   )
@@ -152,11 +160,17 @@ function makeStore(pi: FakePi, stateTracker: FakeStateTracker): SessionStore {
   return store
 }
 
-function emitSessionStart(pi: FakePi): void {
+function emitSessionStart(pi: FakePi, sessionId = SESSION_ID): void {
   pi.emitSessionStart({
     cwd: META.cwd,
-    sessionManager: { getSessionId: () => SESSION_ID },
+    sessionManager: { getSessionId: () => sessionId },
   })
+}
+
+function emitSessionShutdown(pi: FakePi): void {
+  const set = pi.listeners.get('session_shutdown')
+  if (!set) return
+  for (const listener of [...set]) listener(undefined, undefined)
 }
 
 function makeRealTracker(
@@ -185,6 +199,8 @@ describe('SessionStore', () => {
   const testLockFile = `${STATE_FILE}.lock`
 
   beforeEach(async () => {
+    vi.resetModules()
+    sessionStoreModule = await import('./session-store.js')
     try {
       unlinkSync(testLockFile)
     } catch {
@@ -273,7 +289,10 @@ describe('SessionStore', () => {
     const tracker = makeRealTracker(pi, ['bash'], {
       'permissions:ui_prompt': 'msg',
     })
-    const store = new SessionStore(pi as unknown as ExtensionAPI, tracker)
+    const store = new sessionStoreModule.SessionStore(
+      pi as unknown as ExtensionAPI,
+      tracker,
+    )
     store.register(() => {})
 
     emitSessionStart(pi)
@@ -289,7 +308,10 @@ describe('SessionStore', () => {
   it('updates state immediately on ui_prompt emission', async () => {
     const pi = makeFakePi()
     const tracker = makeRealTracker(pi, [])
-    const store = new SessionStore(pi as unknown as ExtensionAPI, tracker)
+    const store = new sessionStoreModule.SessionStore(
+      pi as unknown as ExtensionAPI,
+      tracker,
+    )
     store.register(() => {})
 
     emitSessionStart(pi)
@@ -311,7 +333,10 @@ describe('SessionStore', () => {
   it('stores ui state for custom prompts without a title', async () => {
     const pi = makeFakePi()
     const tracker = makeRealTracker(pi, [])
-    const store = new SessionStore(pi as unknown as ExtensionAPI, tracker)
+    const store = new sessionStoreModule.SessionStore(
+      pi as unknown as ExtensionAPI,
+      tracker,
+    )
     store.register(() => {})
 
     emitSessionStart(pi)
@@ -332,7 +357,10 @@ describe('SessionStore', () => {
   it('does not update state on tool emission outside notifyTools', async () => {
     const pi = makeFakePi()
     const tracker = makeRealTracker(pi, ['read'])
-    const store = new SessionStore(pi as unknown as ExtensionAPI, tracker)
+    const store = new sessionStoreModule.SessionStore(
+      pi as unknown as ExtensionAPI,
+      tracker,
+    )
     store.register(() => {})
 
     emitSessionStart(pi)
@@ -396,6 +424,8 @@ describe('SessionStore unread', () => {
   const testLockFile = `${STATE_FILE}.lock`
 
   beforeEach(async () => {
+    vi.resetModules()
+    sessionStoreModule = await import('./session-store.js')
     try {
       unlinkSync(testLockFile)
     } catch {
@@ -415,7 +445,7 @@ describe('SessionStore unread', () => {
   function makeStartedStore(): {
     pi: FakePi
     stateTracker: FakeStateTracker
-    store: SessionStore
+    store: sessionStoreTypes.SessionStore
   } {
     const pi = makeFakePi()
     const stateTracker = makeFakeStateTracker()
@@ -477,5 +507,89 @@ describe('SessionStore unread', () => {
     await store.clearUnread()
 
     expect(readState().sessions).toEqual({})
+  })
+
+  it('claims the main session and lets it write state', async () => {
+    const pi = makeFakePi()
+    const stateTracker = makeFakeStateTracker()
+    makeStore(pi, stateTracker)
+
+    emitSessionStart(pi)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    stateTracker.events.emit('running')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(readState().sessions[String(process.pid)]?.state).toBe('running')
+  })
+
+  it('does not let a child session write or overwrite the main claim', async () => {
+    const mainPi = makeFakePi()
+    const mainTracker = makeFakeStateTracker()
+    makeStore(mainPi, mainTracker)
+    const childPi = makeFakePi()
+    const childTracker = makeFakeStateTracker()
+    makeStore(childPi, childTracker)
+
+    emitSessionStart(mainPi)
+    emitSessionStart(childPi, 'child-uuid-1')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    childTracker.events.emit('running')
+    mainTracker.events.emit('running')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    const record = readState().sessions[String(process.pid)]
+    expect(record?.state).toBe('running')
+    expect(record?.sessionId).toBe(SESSION_ID)
+  })
+
+  it('lets a new session claim after the main session shuts down', async () => {
+    const mainPi = makeFakePi()
+    const mainTracker = makeFakeStateTracker()
+    makeStore(mainPi, mainTracker)
+
+    emitSessionStart(mainPi)
+    emitSessionShutdown(mainPi)
+
+    const nextPi = makeFakePi()
+    const nextTracker = makeFakeStateTracker()
+    makeStore(nextPi, nextTracker)
+    emitSessionStart(nextPi, 'next-session-uuid')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    nextTracker.events.emit('running')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(readState().sessions[String(process.pid)]?.sessionId).toBe(
+      'next-session-uuid',
+    )
+  })
+
+  it('keeps the main claim when a child session shuts down', async () => {
+    const mainPi = makeFakePi()
+    const mainTracker = makeFakeStateTracker()
+    makeStore(mainPi, mainTracker)
+    const childPi = makeFakePi()
+    const childTracker = makeFakeStateTracker()
+    makeStore(childPi, childTracker)
+
+    emitSessionStart(mainPi)
+    emitSessionStart(childPi, 'child-uuid-2')
+    emitSessionShutdown(childPi)
+
+    const siblingPi = makeFakePi()
+    const siblingTracker = makeFakeStateTracker()
+    makeStore(siblingPi, siblingTracker)
+    emitSessionStart(siblingPi, 'child-uuid-3')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    siblingTracker.events.emit('running')
+    mainTracker.events.emit('running')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    const record = readState().sessions[String(process.pid)]
+    expect(record?.state).toBe('running')
+    expect(record?.sessionId).toBe(SESSION_ID)
   })
 })

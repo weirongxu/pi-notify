@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 
+import { claimMainSession, releaseMainSession } from '../main-session.js'
 import { Registrar } from '../shared/registrar.js'
 import type { StateTracker } from '../state-tracker.js'
 import { ACTIVITY_EVENT_PREFIXES, type SessionState } from './consts.js'
@@ -10,6 +11,7 @@ import { updateRecord } from './state-store.js'
 
 export class SessionStore extends Registrar {
   private readonly stateTracker: StateTracker
+  private shouldWriteState = false
   private sessionId: string | undefined = undefined
   private meta: { pid: number; cwd: string; projectName: string } | undefined =
     undefined
@@ -20,6 +22,7 @@ export class SessionStore extends Registrar {
   }
 
   private async saveSession(nextState: SessionState): Promise<void> {
+    if (!this.shouldWriteState) return
     if (this.sessionId === undefined || this.meta === undefined) return
 
     const now = Date.now()
@@ -58,11 +61,16 @@ export class SessionStore extends Registrar {
       }
       const sessionId = ctx.sessionManager.getSessionId()
       this.sessionId = sessionId
+      this.shouldWriteState = claimMainSession(sessionId)
       this.meta = meta
       void this.saveSession('idle')
     })
 
     this.unsubscribes.push(
+      this.pi.on('session_shutdown', () => {
+        releaseMainSession(this.sessionId ?? '')
+        this.shouldWriteState = false
+      }),
       this.stateTracker.events.on('running', async () => {
         await this.saveSession('running')
       }),
@@ -86,6 +94,7 @@ export class SessionStore extends Registrar {
   }
 
   private async setUnread(unread: boolean | undefined): Promise<void> {
+    if (!this.shouldWriteState) return
     if (this.meta === undefined) return
 
     await updateRecord(this.meta.pid, (existing) =>
