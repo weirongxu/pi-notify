@@ -326,6 +326,34 @@ describe('selection navigation', () => {
     }
   })
 
+  it('jumps to top with g and bottom with G', () => {
+    const dashboard = makeDashboard([
+      makeSession({ pid: 1, sessionId: 'abc123' }),
+      makeSession({ pid: 2, sessionId: 'def456' }),
+      makeSession({ pid: 3, sessionId: 'ghi789' }),
+    ])
+    try {
+      dashboard.handleInput('o')
+
+      dashboard.handleInput('j')
+      dashboard.handleInput('g')
+      expect(rows(dashboard)[0]?.startsWith('> ')).toBe(true)
+
+      dashboard.handleInput('G')
+      expect(rows(dashboard)[2]?.startsWith('> ')).toBe(true)
+      expect(rows(dashboard)[0]?.startsWith('  ')).toBe(true)
+
+      dashboard.handleInput('g')
+      expect(rows(dashboard)[0]?.startsWith('> ')).toBe(true)
+
+      dashboard.handleInput('G')
+      dashboard.handleInput('G')
+      expect(rows(dashboard)[2]?.startsWith('> ')).toBe(true)
+    } finally {
+      dashboard.dispose()
+    }
+  })
+
   it('clamps selection at first and last row', () => {
     const dashboard = makeDashboard([
       makeSession({ pid: 1, sessionId: 'abc123' }),

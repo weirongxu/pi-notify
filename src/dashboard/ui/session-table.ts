@@ -13,6 +13,7 @@ import type { Theme } from './theme.js'
 
 const HINT_KEYS: [string, string][] = [
   ['j/k/↑↓', 'move'],
+  ['g/G', 'top/bottom'],
   ['enter', 'jump'],
   ['space', 'star'],
   ['x', 'kill'],
@@ -95,6 +96,12 @@ export class SessionTable implements Component {
     this.forceRender()
   }
 
+  private jumpTo(index: number): void {
+    if (this.sessions.length === 0) return
+    this.selectedIndex = Math.max(0, Math.min(index, this.sessions.length - 1))
+    this.forceRender()
+  }
+
   private selectedSession(): SessionRecord | undefined {
     return this.sessions[this.selectedIndex]
   }
@@ -170,6 +177,16 @@ export class SessionTable implements Component {
 
     if (matchesKey(data, 'k') || matchesKey(data, Key.up)) {
       this.moveSelection(-1)
+      return
+    }
+
+    if (matchesKey(data, 'g')) {
+      this.jumpTo(0)
+      return
+    }
+
+    if (matchesKey(data, Key.shift('g'))) {
+      this.jumpTo(this.sessions.length - 1)
       return
     }
 
