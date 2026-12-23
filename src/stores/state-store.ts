@@ -7,7 +7,7 @@ import {
 } from 'node:fs'
 import { dirname } from 'node:path'
 
-import { omit, orderBy, partition } from 'lodash-es'
+import { omit, orderBy } from 'lodash-es'
 import lockfile from 'proper-lockfile'
 
 import {
@@ -46,13 +46,7 @@ export async function readSessions(): Promise<SessionRecord[]> {
   const sessions = Object.values(state.sessions).filter(
     (session): session is SessionRecord => session !== undefined,
   )
-  const [alive, dead] = partition(sessions, (session) =>
-    isProcessAlive(session.pid),
-  )
-
-  await removePidRecords(dead.map((session) => session.pid))
-
-  return orderBy(alive, [(session) => session.starred === true], ['desc'])
+  return orderBy(sessions, [(session) => session.starred === true], ['desc'])
 }
 
 export async function toggleSessionStarred(
@@ -179,6 +173,7 @@ async function withState(
     if (current === undefined) return undefined
     const newState = apply(current)
     if (newState === undefined) return undefined
+    if (JSON.stringify(newState) === JSON.stringify(current)) return newState
     writeFileSync(STATE_TMP_FILE, JSON.stringify(newState, null, 2), 'utf8')
     renameSync(STATE_TMP_FILE, STATE_FILE)
     return newState
@@ -187,14 +182,22 @@ async function withState(
   }
 }
 
-export async function removePidRecords(pids: number[]): Promise<void> {
-  if (pids.length === 0) return
+export async function pruneSessions(
+  removablePids: number[],
+  deadStarredPids: number[],
+): Promise<void> {
+  if (removablePids.length === 0 && deadStarredPids.length === 0) return
 
   await withState((state) => {
     const sessions: typeof state.sessions = omit(
       state.sessions,
-      pids.map(String),
+      removablePids.map(String),
     )
+    for (const pid of deadStarredPids) {
+      const record = sessions[String(pid)]
+      if (record === undefined || record.state === 'dead') continue
+      sessions[String(pid)] = { ...record, state: 'dead' }
+    }
     return { ...state, sessions }
   })
 }

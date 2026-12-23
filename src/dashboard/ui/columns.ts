@@ -113,6 +113,7 @@ export function resolveColumns(
 function stateColor(isDashboard: boolean, state: string): ThemeColor {
   if (isDashboard) return 'syntaxKeyword'
   if (state === 'running') return 'success'
+  if (state === 'dead') return 'error'
   return 'muted'
 }
 

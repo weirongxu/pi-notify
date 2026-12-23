@@ -1,7 +1,12 @@
 import type { Component } from '@earendil-works/pi-tui'
+import { orderBy, partition } from 'lodash-es'
 
 import type { SessionRecord } from '../../stores/state-store.js'
-import { toggleSessionStarred } from '../../stores/state-store.js'
+import {
+  isProcessAlive,
+  pruneSessions,
+  toggleSessionStarred,
+} from '../../stores/state-store.js'
 import { jumpToSessionTmuxWindow } from '../tmux-jump.js'
 import { Confirm } from './confirm.js'
 import { SessionTable } from './session-table.js'
@@ -10,7 +15,6 @@ import type { Theme } from './theme.js'
 export interface DashboardProps {
   tui: { requestRender: () => void }
   theme: Theme
-  initialSessions: SessionRecord[]
   notifySymbol: string
   loadSessions: () => Promise<SessionRecord[]>
   onClose: () => void
@@ -34,7 +38,6 @@ export class Dashboard implements Component {
   constructor({
     tui,
     theme,
-    initialSessions,
     notifySymbol,
     loadSessions,
     onClose,
@@ -43,14 +46,14 @@ export class Dashboard implements Component {
     this.theme = theme
     this.loadSessions = loadSessions
     this.onDispose = onDispose
-    this.sessions = [...initialSessions]
+    this.sessions = []
     this.table = new SessionTable({
       tui,
       theme,
-      initialSessions,
+      initialSessions: [],
       notifySymbol,
       onRefresh: () => {
-        this.refresh()
+        void this.refresh()
       },
       onToggleStar: (session) => {
         this.toggleStar(session)
@@ -67,7 +70,7 @@ export class Dashboard implements Component {
 
   private toggleStar(session: SessionRecord): void {
     void toggleSessionStarred(session.pid).then(() => {
-      this.refresh()
+      void this.refresh()
     })
   }
 
@@ -103,7 +106,7 @@ export class Dashboard implements Component {
       // ignore ESRCH etc.
     }
     this.confirmKill = null
-    this.refresh()
+    void this.refresh()
   }
 
   tick(): void {
@@ -111,22 +114,26 @@ export class Dashboard implements Component {
     this.table.tick()
   }
 
-  refresh(): void {
+  async refresh(): Promise<void> {
     if (this.disposed) return
-    this.loadSessions()
-      .then((newSessions) => {
-        if (this.disposed) return
-        this.sessions = [...newSessions]
-        this.table.setSessions(newSessions)
-        const pending = this.confirmKill
-        if (
-          pending &&
-          !this.sessions.some((s) => s.sessionId === pending.sessionId)
-        ) {
-          this.confirmKill = null
-        }
-      })
-      .catch(() => {})
+    try {
+      await this.loadAndPrune()
+    } catch {
+      return
+    }
+    this.clearGoneConfirmKill()
+  }
+
+  private clearGoneConfirmKill(): void {
+    if (this.disposed) return
+    const pendingKill = this.confirmKill
+    if (pendingKill === null) return
+    const stillPending = this.sessions.some(
+      (s) => s.sessionId === pendingKill.sessionId,
+    )
+    if (!stillPending) {
+      this.confirmKill = null
+    }
   }
 
   render(width: number): string[] {
@@ -153,5 +160,28 @@ export class Dashboard implements Component {
   dispose(): void {
     this.disposed = true
     this.onDispose?.()
+  }
+
+  async loadAndPrune(): Promise<void> {
+    const all = await this.loadSessions()
+    const [alive, dead] = partition(all, (session) =>
+      isProcessAlive(session.pid),
+    )
+    const deadUnstarred = dead.filter((s) => s.starred !== true)
+    const starredDead = dead.filter(
+      (s) => s.starred === true && s.state !== 'dead',
+    )
+    if (deadUnstarred.length > 0 || starredDead.length > 0) {
+      await pruneSessions(
+        deadUnstarred.map((s) => s.pid),
+        starredDead.map((s) => s.pid),
+      )
+    }
+    this.sessions = orderBy(
+      [...alive, ...dead.filter((s) => s.starred === true)],
+      [(session) => session.starred === true],
+      ['desc'],
+    )
+    this.table.setSessions(this.sessions)
   }
 }

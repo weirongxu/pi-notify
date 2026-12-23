@@ -34,9 +34,9 @@ import { STATE_FILE } from './consts.js'
 import type { DashboardState, SessionRecord } from './state-store.js'
 import {
   isProcessAlive,
+  pruneSessions,
   readSessions,
   readState,
-  removePidRecords,
   toggleSessionStarred,
   updateRecord,
 } from './state-store.js'
@@ -133,7 +133,7 @@ describe('readState', () => {
     const content = '{"future":"format"}'
     writeFileSync(STATE_FILE, content, 'utf8')
 
-    await removePidRecords([999999])
+    await pruneSessions([999999], [])
 
     expect(readFileSync(STATE_FILE, 'utf8')).toBe(content)
   })
@@ -204,43 +204,43 @@ describe('readSessions', () => {
     }
   })
 
-  it('keeps alive sessions and removes dead ones', async () => {
+  it('returns all records including dead ones without modifying state', async () => {
     const aliveSessionId = `alive-${Date.now()}`
     const deadSessionId = `dead-${Date.now()}`
     const deadPid = 999999
     const aliveKey = String(process.pid)
     const deadKey = String(deadPid)
 
+    const aliveRecord = {
+      pid: process.pid,
+      sessionId: aliveSessionId,
+      cwd: process.cwd(),
+      projectName: 'alive-project',
+      startedAt: Date.now(),
+      state: 'running' as const,
+    }
+    const deadRecord = {
+      pid: deadPid,
+      sessionId: deadSessionId,
+      cwd: process.cwd(),
+      projectName: 'dead-project',
+      startedAt: Date.now(),
+      state: 'running' as const,
+    }
     writeState({
       version: 2,
-      sessions: {
-        [aliveKey]: {
-          pid: process.pid,
-          sessionId: aliveSessionId,
-          cwd: process.cwd(),
-          projectName: 'alive-project',
-          startedAt: Date.now(),
-          state: 'running',
-        },
-        [deadKey]: {
-          pid: deadPid,
-          sessionId: deadSessionId,
-          cwd: process.cwd(),
-          projectName: 'dead-project',
-          startedAt: Date.now(),
-          state: 'running',
-        },
-      },
+      sessions: { [aliveKey]: aliveRecord, [deadKey]: deadRecord },
     })
 
-    const alive = await readSessions()
+    const sessions = await readSessions()
+    expect(sessions).toHaveLength(2)
+    expect(sessions.map((s) => s.sessionId).sort()).toEqual(
+      [aliveSessionId, deadSessionId].sort(),
+    )
 
-    expect(alive.some((s) => s.sessionId === aliveSessionId)).toBe(true)
-    expect(alive.every((s) => s.sessionId !== deadSessionId)).toBe(true)
-
-    const state = await import('./state-store.js').then((m) => m.readState())
-    expect(aliveKey in state.sessions).toBe(true)
-    expect(deadKey in state.sessions).toBe(false)
+    const state = readState()
+    expect(state.sessions[aliveKey]).toEqual(aliveRecord)
+    expect(state.sessions[deadKey]).toEqual(deadRecord)
   })
 
   it('returns all sessions when none are dead', async () => {
@@ -266,7 +266,7 @@ describe('readSessions', () => {
   })
 })
 
-describe('removePidRecords', () => {
+describe('pruneSessions', () => {
   const testLockFile = `${STATE_FILE}.lock`
 
   beforeEach(async () => {
@@ -287,7 +287,7 @@ describe('removePidRecords', () => {
     }
   })
 
-  it('removes only the given pids and keeps other records', async () => {
+  it('removes unstarred dead records and keeps other records', async () => {
     const kept = makeRecord(1, 'kept')
     const removed = makeRecord(2, 'removed')
     writeState({
@@ -295,18 +295,56 @@ describe('removePidRecords', () => {
       sessions: { '1': kept, '2': removed },
     })
 
-    await removePidRecords([2])
+    await pruneSessions([2], [])
 
     expect(readState().sessions).toEqual({ '1': kept })
   })
 
-  it('does nothing for an empty pid list', async () => {
+  it('marks dead starred records as dead', async () => {
+    const starred = { ...makeRecord(1, 'starred'), starred: true }
+    writeState({ version: 2, sessions: { '1': starred } })
+
+    await pruneSessions([], [1])
+
+    expect(readState().sessions).toEqual({
+      '1': { ...starred, state: 'dead' },
+    })
+  })
+
+  it('converges when called again on already-dead starred records', async () => {
+    const starred = { ...makeRecord(1, 'starred'), starred: true }
+    writeState({ version: 2, sessions: { '1': starred } })
+
+    await pruneSessions([], [1])
+    const afterFirst = readFileSync(STATE_FILE, 'utf8')
+
+    await pruneSessions([], [1])
+
+    expect(readFileSync(STATE_FILE, 'utf8')).toBe(afterFirst)
+  })
+
+  it('does nothing for empty pid lists', async () => {
     const record = makeRecord(1, 'kept')
     writeState({ version: 2, sessions: { '1': record } })
 
-    await removePidRecords([])
+    await pruneSessions([], [])
 
     expect(readState().sessions).toEqual({ '1': record })
+  })
+
+  it('removes and marks in one write when both lists are given', async () => {
+    const starred = { ...makeRecord(1, 'starred'), starred: true }
+    const removed = makeRecord(2, 'removed')
+    writeState({
+      version: 2,
+      sessions: { '1': starred, '2': removed },
+    })
+
+    await pruneSessions([2], [1])
+
+    expect(readState().sessions).toEqual({
+      '1': { ...starred, state: 'dead' },
+    })
   })
 })
 
@@ -541,6 +579,19 @@ describe('readSessions starred ordering', () => {
     })
 
     await expect(readSessions()).resolves.toEqual([first, second])
+  })
+
+  it('returns starred dead and unstarred dead records without modifying state', async () => {
+    const starredDead = { ...makeRecord(999999, 'starred-dead'), starred: true }
+    const unstarredDead = makeRecord(999998, 'unstarred-dead')
+    writeState({
+      version: 2,
+      sessions: { '999999': starredDead, '999998': unstarredDead },
+    })
+
+    await expect(readSessions()).resolves.toEqual([starredDead, unstarredDead])
+    expect(readState().sessions['999999']).toEqual(starredDead)
+    expect(readState().sessions['999998']).toEqual(unstarredDead)
   })
 })
 

@@ -7,7 +7,7 @@ import {
 } from '@earendil-works/pi-tui'
 
 import { loadConfig } from '../config.js'
-import { readSessions, type SessionRecord } from '../stores/state-store.js'
+import { readSessions } from '../stores/state-store.js'
 import { watchStore } from '../stores/watch-store.js'
 import {
   markDashboardTmuxPane,
@@ -23,10 +23,7 @@ interface DashboardHandle {
   stop(): Promise<void>
 }
 
-function runDashboard(
-  initialSessions: SessionRecord[],
-  notifySymbol: string,
-): Promise<DashboardHandle> {
+function runDashboard(notifySymbol: string): Promise<DashboardHandle> {
   return new Promise((resolve) => {
     const terminal = new ProcessTerminal()
     const tui = new TuiAltScreen(terminal)
@@ -39,7 +36,6 @@ function runDashboard(
         },
       },
       theme,
-      initialSessions,
       notifySymbol,
       loadSessions: () => readSessions(),
       onClose: finish,
@@ -73,9 +69,10 @@ function runDashboard(
       tui.setLayoutRoot(dashboard)
       tui.start()
       tui.setFocus(dashboard)
+      void dashboard.refresh()
 
       stopWatching = watchStore(() => {
-        dashboard.refresh()
+        void dashboard.refresh()
       })
       tickTimer = setInterval(() => {
         dashboard.tick()
@@ -111,11 +108,9 @@ async function main(): Promise<void> {
     )
   }
 
-  const initialSessions = await readSessions()
-
   let exitCode = 0
   try {
-    const dashboard = await runDashboard(initialSessions, cfg.notifySymbol)
+    const dashboard = await runDashboard(cfg.notifySymbol)
     await dashboard.stop()
   } catch (err) {
     console.error(err)

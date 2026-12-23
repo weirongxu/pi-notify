@@ -12,7 +12,11 @@ import {
 
 import type { SessionState } from '../../stores/consts.js'
 import type { SessionRecord } from '../../stores/state-store.js'
-import { toggleSessionStarred } from '../../stores/state-store.js'
+import {
+  isProcessAlive,
+  pruneSessions,
+  toggleSessionStarred,
+} from '../../stores/state-store.js'
 import { jumpToSessionTmuxWindow } from '../tmux-jump.js'
 import { Dashboard } from './dashboard.js'
 import type { Theme, ThemeColor } from './theme.js'
@@ -23,6 +27,8 @@ vi.mock('../tmux-jump.js', () => ({
 
 vi.mock('../../stores/state-store.js', () => ({
   toggleSessionStarred: vi.fn(),
+  isProcessAlive: vi.fn(() => true),
+  pruneSessions: vi.fn(async () => {}),
 }))
 
 const theme: Theme = {
@@ -47,7 +53,7 @@ function makeSession(overrides: Partial<SessionRecord>): SessionRecord {
   }
 }
 
-function makeDashboard(
+async function makeDashboard(
   sessions: SessionRecord[],
   overrides: Partial<{
     loadSessions: () => Promise<SessionRecord[]>
@@ -56,30 +62,31 @@ function makeDashboard(
   }> = {},
 ) {
   const loadSessions = overrides.loadSessions ?? (async () => sessions)
-  return new Dashboard({
+  const dashboard = new Dashboard({
     tui: { requestRender: () => {} },
     theme,
-    initialSessions: sessions,
     notifySymbol: overrides.notifySymbol ?? '',
     loadSessions,
     onClose: overrides.onClose ?? (() => {}),
   })
+  await dashboard.loadAndPrune()
+  return dashboard
 }
 describe('Dashboard render clipping', () => {
   const longNameSession = makeSession({
     projectName: 'a-very-long-project-name-that-exceeds-any-narrow-width',
   })
 
-  it('clips every line to the terminal width at narrow widths', () => {
-    const dashboard = makeDashboard([longNameSession])
+  it('clips every line to the terminal width at narrow widths', async () => {
+    const dashboard = await makeDashboard([longNameSession])
     for (const line of dashboard.render(40)) {
       expect(visibleWidth(line)).toBeLessThanOrEqual(40)
     }
     dashboard.dispose()
   })
 
-  it('does not add ellipsis or padding at wide widths', () => {
-    const dashboard = makeDashboard([longNameSession])
+  it('does not add ellipsis or padding at wide widths', async () => {
+    const dashboard = await makeDashboard([longNameSession])
     for (const line of dashboard.render(200)) {
       expect(line).not.toContain('…')
       expect(line.endsWith(' ')).toBe(false)
@@ -87,8 +94,8 @@ describe('Dashboard render clipping', () => {
     dashboard.dispose()
   })
 
-  it('wraps the footer hint units at width 20 without truncation', () => {
-    const dashboard = makeDashboard([makeSession({})])
+  it('wraps the footer hint units at width 20 without truncation', async () => {
+    const dashboard = await makeDashboard([makeSession({})])
     const lines = dashboard.render(20)
     const visible = lines.map(stripAnsi)
     const header = visible.find((l) => l.includes('STATE'))
@@ -110,8 +117,8 @@ describe('Dashboard render clipping', () => {
     dashboard.dispose()
   })
 
-  it('keeps two units on one line when they fit the width exactly', () => {
-    const dashboard = makeDashboard([makeSession({})])
+  it('keeps two units on one line when they fit the width exactly', async () => {
+    const dashboard = await makeDashboard([makeSession({})])
     const unitA = '[j/k/↑↓] move'
     const unitB = '[g/G] top/bottom'
     const exactWidth =
@@ -124,8 +131,8 @@ describe('Dashboard render clipping', () => {
     dashboard.dispose()
   })
 
-  it('wraps the next unit when the exact fit is one column short', () => {
-    const dashboard = makeDashboard([makeSession({})])
+  it('wraps the next unit when the exact fit is one column short', async () => {
+    const dashboard = await makeDashboard([makeSession({})])
     const unitA = '[j/k/↑↓] move'
     const unitB = '[g/G] top/bottom'
     const narrowWidth =
@@ -139,8 +146,8 @@ describe('Dashboard render clipping', () => {
     dashboard.dispose()
   })
 
-  it('truncates a single unit wider than the terminal', () => {
-    const dashboard = makeDashboard([makeSession({})])
+  it('truncates a single unit wider than the terminal', async () => {
+    const dashboard = await makeDashboard([makeSession({})])
     const wideUnit = '[o] show/hide ids'
     const width = visibleWidth(wideUnit) - 1
     const footer = dashboard
@@ -155,8 +162,8 @@ describe('Dashboard render clipping', () => {
     dashboard.dispose()
   })
 
-  it('aligns header columns with session rows via the 2-char gutter', () => {
-    const dashboard = makeDashboard([makeSession({ starred: true })])
+  it('aligns header columns with session rows via the 2-char gutter', async () => {
+    const dashboard = await makeDashboard([makeSession({ starred: true })])
     const lines = dashboard.render(200).map(stripAnsi)
     const header = lines.find((l) => l.includes('STATE'))
     const row = lines.find((l) => l.includes('proj'))
@@ -169,8 +176,8 @@ describe('Dashboard render clipping', () => {
     dashboard.dispose()
   })
 
-  it('counts CJK project names by display width', () => {
-    const dashboard = makeDashboard([
+  it('counts CJK project names by display width', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ projectName: '中文项目名' }),
     ])
     for (const line of dashboard.render(40)) {
@@ -181,8 +188,8 @@ describe('Dashboard render clipping', () => {
 })
 
 describe('hidden column toggle', () => {
-  it('hides hidden columns by default and toggles with o', () => {
-    const dashboard = makeDashboard([makeSession({})])
+  it('hides hidden columns by default and toggles with o', async () => {
+    const dashboard = await makeDashboard([makeSession({})])
     try {
       const headerOf = () => {
         const lines = dashboard.render(200).map(stripAnsi)
@@ -216,8 +223,8 @@ describe('summary running count', () => {
     ['notify:test'],
     ['event:x'],
     ['tool_call:bash'],
-  ])('%s state is not counted as running', (state) => {
-    const dashboard = makeDashboard([makeSession({ state })])
+  ])('%s state is not counted as running', async (state) => {
+    const dashboard = await makeDashboard([makeSession({ state })])
     try {
       const line = dashboard
         .render(300)
@@ -233,10 +240,12 @@ describe('summary running count', () => {
 })
 
 describe('dashboard state display', () => {
-  it('renders dashboard as state for the dashboard pid from env', () => {
+  it('renders dashboard as state for the dashboard pid from env', async () => {
     const previous = process.env.PI_NOTIFY_DASHBOARD_PID
     process.env.PI_NOTIFY_DASHBOARD_PID = '123'
-    const dashboard = makeDashboard([makeSession({ pid: 123, state: 'idle' })])
+    const dashboard = await makeDashboard([
+      makeSession({ pid: 123, state: 'idle' }),
+    ])
     dashboard.handleInput('o')
     try {
       const row = dashboard
@@ -253,8 +262,8 @@ describe('dashboard state display', () => {
     }
   })
 
-  it('keeps real state for other pids', () => {
-    const dashboard = makeDashboard([
+  it('keeps real state for other pids', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ pid: 999, state: 'running' }),
     ])
     dashboard.handleInput('o')
@@ -273,20 +282,23 @@ describe('dashboard state display', () => {
 })
 
 describe('auto-refresh', () => {
-  it('manual r triggers refresh', () => {
+  it('manual r triggers refresh', async () => {
     const loadSessions = vi.fn(async () => [makeSession({})])
-    const dashboard = makeDashboard([makeSession({})], { loadSessions })
-    dashboard.handleInput('r')
+    const dashboard = await makeDashboard([makeSession({})], { loadSessions })
     expect(loadSessions).toHaveBeenCalledTimes(1)
+    dashboard.handleInput('r')
+    await vi.waitFor(() => {
+      expect(loadSessions).toHaveBeenCalledTimes(2)
+    })
     dashboard.dispose()
   })
 
-  it('dispose stops further refreshes', () => {
+  it('dispose stops further refreshes', async () => {
     const loadSessions = vi.fn(async () => [makeSession({})])
-    const dashboard = makeDashboard([makeSession({})], { loadSessions })
+    const dashboard = await makeDashboard([makeSession({})], { loadSessions })
     dashboard.dispose()
     dashboard.handleInput('r')
-    expect(loadSessions).not.toHaveBeenCalled()
+    expect(loadSessions).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -297,8 +309,8 @@ describe('selection navigation', () => {
       .map(stripAnsi)
       .filter((l) => l.includes('proj'))
 
-  it('starts with first row selected and moves with j/k and arrows', () => {
-    const dashboard = makeDashboard([
+  it('starts with first row selected and moves with j/k and arrows', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ pid: 1, sessionId: 'abc123' }),
       makeSession({ pid: 2, sessionId: 'def456' }),
       makeSession({ pid: 3, sessionId: 'ghi789' }),
@@ -327,8 +339,8 @@ describe('selection navigation', () => {
     }
   })
 
-  it('jumps to top with g and bottom with G', () => {
-    const dashboard = makeDashboard([
+  it('jumps to top with g and bottom with G', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ pid: 1, sessionId: 'abc123' }),
       makeSession({ pid: 2, sessionId: 'def456' }),
       makeSession({ pid: 3, sessionId: 'ghi789' }),
@@ -355,8 +367,8 @@ describe('selection navigation', () => {
     }
   })
 
-  it('clamps selection at first and last row', () => {
-    const dashboard = makeDashboard([
+  it('clamps selection at first and last row', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ pid: 1, sessionId: 'abc123' }),
       makeSession({ pid: 2, sessionId: 'def456' }),
     ])
@@ -376,17 +388,15 @@ describe('selection navigation', () => {
   })
 
   it('clamps selection to the last row after refresh shrinks the list', async () => {
-    const loadSessions = vi.fn(async () => [
-      makeSession({ pid: 3, sessionId: 'ghi789' }),
-    ])
-    const dashboard = makeDashboard(
-      [
-        makeSession({ pid: 1, sessionId: 'abc123' }),
-        makeSession({ pid: 2, sessionId: 'def456' }),
-        makeSession({ pid: 4, sessionId: 'jkl012' }),
-      ],
-      { loadSessions },
-    )
+    const shrunk = [makeSession({ pid: 3, sessionId: 'ghi789' })]
+    const seed = [
+      makeSession({ pid: 1, sessionId: 'abc123' }),
+      makeSession({ pid: 2, sessionId: 'def456' }),
+      makeSession({ pid: 4, sessionId: 'jkl012' }),
+    ]
+    const loadSessions = vi.fn(async () => shrunk)
+    loadSessions.mockImplementationOnce(async () => seed)
+    const dashboard = await makeDashboard([], { loadSessions })
     try {
       dashboard.handleInput('o')
       dashboard.handleInput('j')
@@ -395,7 +405,7 @@ describe('selection navigation', () => {
 
       dashboard.handleInput('r')
       await vi.waitFor(() => {
-        expect(loadSessions).toHaveBeenCalled()
+        expect(loadSessions).toHaveBeenCalledTimes(2)
       })
 
       dashboard.handleInput('j')
@@ -407,8 +417,8 @@ describe('selection navigation', () => {
     }
   })
 
-  it('no-ops on empty session list', () => {
-    const dashboard = makeDashboard([])
+  it('no-ops on empty session list', async () => {
+    const dashboard = await makeDashboard([])
     try {
       dashboard.handleInput('j')
       dashboard.handleInput('k')
@@ -425,8 +435,8 @@ describe('selection navigation', () => {
 describe('enter jump', () => {
   const jump = vi.mocked(jumpToSessionTmuxWindow)
 
-  it('jumps to the selected session tmux window on enter', () => {
-    const dashboard = makeDashboard([
+  it('jumps to the selected session tmux window on enter', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ pid: 1, sessionId: 'abc123' }),
       makeSession({ pid: 2, sessionId: 'def456' }),
     ])
@@ -440,8 +450,8 @@ describe('enter jump', () => {
     }
   })
 
-  it('does not jump on empty session list', () => {
-    const dashboard = makeDashboard([])
+  it('does not jump on empty session list', async () => {
+    const dashboard = await makeDashboard([])
     try {
       dashboard.handleInput('\r')
       expect(jump).not.toHaveBeenCalled()
@@ -464,15 +474,10 @@ describe('kill action', () => {
   it('kills the selected session with SIGTERM', async () => {
     killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
     const loadSessions = vi.fn(async () => [
-      makeSession({ pid: process.pid, sessionId: 'abc123' }),
+      makeSession({ pid: process.pid, sessionId: 'self001' }),
+      makeSession({ pid: 999, sessionId: 'target1' }),
     ])
-    const dashboard = makeDashboard(
-      [
-        makeSession({ pid: process.pid, sessionId: 'self001' }),
-        makeSession({ pid: 999, sessionId: 'target1' }),
-      ],
-      { loadSessions },
-    )
+    const dashboard = await makeDashboard([], { loadSessions })
     try {
       dashboard.handleInput('o')
       dashboard.handleInput('j')
@@ -481,7 +486,7 @@ describe('kill action', () => {
       dashboard.handleInput('y')
       expect(killSpy).toHaveBeenCalledWith(999, 'SIGTERM')
       await vi.waitFor(() => {
-        expect(loadSessions).toHaveBeenCalled()
+        expect(loadSessions).toHaveBeenCalledTimes(2)
       })
     } finally {
       dashboard.dispose()
@@ -489,9 +494,9 @@ describe('kill action', () => {
     }
   })
 
-  it('does not kill the dashboard own row', () => {
+  it('does not kill the dashboard own row', async () => {
     killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
-    const dashboard = makeDashboard([
+    const dashboard = await makeDashboard([
       makeSession({ pid: process.pid, sessionId: 'abc123' }),
     ])
     try {
@@ -503,11 +508,11 @@ describe('kill action', () => {
     }
   })
 
-  it('ignores ESRCH errors from kill', () => {
+  it('ignores ESRCH errors from kill', async () => {
     killSpy = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('no such process'), { code: 'ESRCH' })
     })
-    const dashboard = makeDashboard([
+    const dashboard = await makeDashboard([
       makeSession({ pid: 999, sessionId: 'abc123' }),
     ])
     try {
@@ -526,7 +531,7 @@ describe('selection degradation', () => {
     const loadSessions = vi.fn(async () => [
       makeSession({ pid: 2, sessionId: 'bbb' }),
     ])
-    const dashboard = makeDashboard(
+    const dashboard = await makeDashboard(
       [
         makeSession({ pid: 1, sessionId: 'aaa' }),
         makeSession({ pid: 2, sessionId: 'bbb' }),
@@ -546,7 +551,7 @@ describe('selection degradation', () => {
       expect(visible[0]?.startsWith('> ')).toBe(true)
 
       const emptyRefresh = vi.fn(async () => [])
-      const dashboard2 = makeDashboard(
+      const dashboard2 = await makeDashboard(
         [makeSession({ pid: 2, sessionId: 'abc123' })],
         { loadSessions: emptyRefresh },
       )
@@ -585,7 +590,7 @@ describe('star toggle', () => {
   it('space calls toggleSessionStarred with the selected pid then refreshes', async () => {
     vi.mocked(toggleSessionStarred).mockResolvedValue(true)
     const loadSessions = vi.fn(async () => [makeSession({ pid: 42 })])
-    const dashboard = makeDashboard([makeSession({ pid: 42 })], {
+    const dashboard = await makeDashboard([makeSession({ pid: 42 })], {
       loadSessions,
     })
     try {
@@ -600,7 +605,7 @@ describe('star toggle', () => {
   })
 
   it('does nothing on space with an empty list', async () => {
-    const dashboard = makeDashboard([], {
+    const dashboard = await makeDashboard([], {
       loadSessions: vi.fn(async () => []),
     })
     try {
@@ -616,9 +621,10 @@ describe('star toggle', () => {
   it('keeps selection on the same session after a re-sorting refresh', async () => {
     const first = makeSession({ pid: 1 })
     const second = makeSession({ pid: 2 })
-    const dashboard = makeDashboard([first, second], {
-      loadSessions: async () => [{ ...second, starred: true }, first],
-    })
+    const resorted = [{ ...second, starred: true }, first]
+    const loadSessions = vi.fn(async () => resorted)
+    loadSessions.mockImplementationOnce(async () => [first, second])
+    const dashboard = await makeDashboard([], { loadSessions })
     try {
       dashboard.handleInput('j')
       dashboard.handleInput('r')
@@ -645,10 +651,10 @@ describe('kill confirmation', () => {
   const confirming = () =>
     dashboard.render(200).some((l) => l.includes('[y] confirm'))
 
-  beforeEach(() => {
+  beforeEach(async () => {
     killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
     onClose = vi.fn()
-    dashboard = makeDashboard([makeSession({ pid: 42 })], { onClose })
+    dashboard = await makeDashboard([makeSession({ pid: 42 })], { onClose })
   })
 
   afterEach(() => {
@@ -656,7 +662,7 @@ describe('kill confirmation', () => {
     killSpy.mockRestore()
   })
 
-  it('x alone does not kill and shows the confirm line', () => {
+  it('x alone does not kill and shows the confirm line', async () => {
     dashboard.handleInput('x')
     expect(killSpy).not.toHaveBeenCalled()
     expect(confirming()).toBe(true)
@@ -664,7 +670,7 @@ describe('kill confirmation', () => {
 
   it('x then y kills with SIGTERM and refreshes', async () => {
     const loadSessions = vi.fn(async () => [makeSession({ pid: 42 })])
-    dashboard = makeDashboard([makeSession({ pid: 42 })], {
+    dashboard = await makeDashboard([makeSession({ pid: 42 })], {
       loadSessions,
       onClose,
     })
@@ -676,15 +682,15 @@ describe('kill confirmation', () => {
     expect(loadSessions).toHaveBeenCalled()
   })
 
-  it('x then n cancels without killing', () => {
+  it('x then n cancels without killing', async () => {
     dashboard.handleInput('x')
     dashboard.handleInput('n')
     expect(killSpy).not.toHaveBeenCalled()
     expect(confirming()).toBe(false)
   })
 
-  it('other keys cancel the confirmation without their own action', () => {
-    dashboard = makeDashboard(
+  it('other keys cancel the confirmation without their own action', async () => {
+    dashboard = await makeDashboard(
       [
         makeSession({ pid: 1, sessionId: 'a' }),
         makeSession({ pid: 2, sessionId: 'b' }),
@@ -702,7 +708,7 @@ describe('kill confirmation', () => {
     expect(selected[0]?.startsWith('> ')).toBe(true)
   })
 
-  it('esc cancels the confirmation without closing the dashboard', () => {
+  it('esc cancels the confirmation without closing the dashboard', async () => {
     dashboard.handleInput('x')
     dashboard.handleInput(Key.escape)
     expect(killSpy).not.toHaveBeenCalled()
@@ -710,19 +716,21 @@ describe('kill confirmation', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('esc does not close the dashboard', () => {
+  it('esc does not close the dashboard', async () => {
     dashboard.handleInput(Key.escape)
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('x on own-pid session does not enter confirmation', () => {
-    dashboard = makeDashboard([makeSession({ pid: process.pid })], { onClose })
+  it('x on own-pid session does not enter confirmation', async () => {
+    dashboard = await makeDashboard([makeSession({ pid: process.pid })], {
+      onClose,
+    })
     dashboard.handleInput('x')
     expect(killSpy).not.toHaveBeenCalled()
     expect(confirming()).toBe(false)
   })
 
-  it('y does nothing when the pending session is no longer present', () => {
+  it('y does nothing when the pending session is no longer present', async () => {
     dashboard.handleInput('x')
     Object.defineProperty(dashboard, 'sessions', { value: [] })
     dashboard.handleInput('y')
@@ -731,12 +739,15 @@ describe('kill confirmation', () => {
   })
 
   it('y does not kill when the pid now belongs to a different session', async () => {
-    dashboard = makeDashboard([makeSession({ pid: 42, sessionId: 'victim' })], {
-      onClose,
-      loadSessions: async () => [
-        makeSession({ pid: 42, sessionId: 'impostor' }),
-      ],
-    })
+    dashboard = await makeDashboard(
+      [makeSession({ pid: 42, sessionId: 'victim' })],
+      {
+        onClose,
+        loadSessions: async () => [
+          makeSession({ pid: 42, sessionId: 'impostor' }),
+        ],
+      },
+    )
     dashboard.handleInput('x')
     dashboard.handleInput('r')
     await flush()
@@ -746,7 +757,7 @@ describe('kill confirmation', () => {
   })
 
   it('cancels pending confirmation when the session disappears after refresh', async () => {
-    dashboard = makeDashboard([makeSession({ pid: 42 })], {
+    dashboard = await makeDashboard([makeSession({ pid: 42 })], {
       onClose,
       loadSessions: async () => [],
     })
@@ -757,9 +768,115 @@ describe('kill confirmation', () => {
   })
 })
 
+describe('prune dead sessions', () => {
+  const isAlive = vi.mocked(isProcessAlive)
+  const prune = vi.mocked(pruneSessions)
+  const rows = (dashboard: Dashboard) =>
+    dashboard
+      .render(200)
+      .map(stripAnsi)
+      .filter((l) => l.includes('proj'))
+
+  beforeEach(() => {
+    isAlive.mockClear()
+    prune.mockClear()
+  })
+
+  it('prunes unstarred dead sessions and keeps alive ones', async () => {
+    isAlive.mockImplementation((pid) => pid !== 2)
+    const dashboard = await makeDashboard([
+      makeSession({ pid: 1, sessionId: 'alive1' }),
+      makeSession({ pid: 2, sessionId: 'dead001' }),
+    ])
+    try {
+      dashboard.handleInput('o')
+      expect(prune).toHaveBeenCalledTimes(1)
+      expect(prune).toHaveBeenCalledWith([2], [])
+      const visible = rows(dashboard)
+      expect(visible.some((l) => l.includes('dead001'))).toBe(false)
+      expect(visible.some((l) => l.includes('alive1'))).toBe(true)
+    } finally {
+      dashboard.dispose()
+    }
+  })
+
+  it('keeps starred dead sessions without pruning', async () => {
+    isAlive.mockImplementation(() => false)
+    const dashboard = await makeDashboard([
+      makeSession({
+        pid: 2,
+        sessionId: 's1',
+        projectName: 'starred-proj',
+        starred: true,
+      }),
+    ])
+    try {
+      dashboard.handleInput('o')
+      expect(prune).toHaveBeenCalledTimes(1)
+      expect(prune).toHaveBeenCalledWith([], [2])
+      expect(rows(dashboard).some((l) => l.includes('starred-proj'))).toBe(true)
+    } finally {
+      dashboard.dispose()
+    }
+  })
+
+  it('marks starred dead sessions as dead while keeping the row', async () => {
+    isAlive.mockImplementation(() => false)
+    const dashboard = await makeDashboard([
+      makeSession({
+        pid: 2,
+        sessionId: 's1',
+        projectName: 'starred-proj',
+        state: 'running',
+        starred: true,
+      }),
+    ])
+    try {
+      dashboard.handleInput('o')
+      expect(prune).toHaveBeenCalledWith([], [2])
+      expect(rows(dashboard).some((l) => l.includes('starred-proj'))).toBe(true)
+    } finally {
+      dashboard.dispose()
+    }
+  })
+
+  it('does not re-prune starred sessions already marked dead', async () => {
+    isAlive.mockImplementation(() => false)
+    const dashboard = await makeDashboard([
+      makeSession({
+        pid: 2,
+        sessionId: 's1',
+        projectName: 'starred-proj',
+        state: 'dead',
+        starred: true,
+      }),
+    ])
+    try {
+      dashboard.handleInput('o')
+      expect(prune).not.toHaveBeenCalled()
+      expect(rows(dashboard).some((l) => l.includes('starred-proj'))).toBe(true)
+    } finally {
+      dashboard.dispose()
+    }
+  })
+
+  it('does not write when all sessions are alive', async () => {
+    isAlive.mockImplementation(() => true)
+    const dashboard = await makeDashboard([
+      makeSession({ pid: 1, sessionId: 'a' }),
+      makeSession({ pid: 2, sessionId: 'b' }),
+    ])
+    try {
+      expect(prune).not.toHaveBeenCalled()
+    } finally {
+      dashboard.dispose()
+    }
+  })
+})
+
 describe('Dashboard unread icon', () => {
-  it('renders the icon only on unread session rows and keeps columns aligned', () => {
-    const dashboard = makeDashboard(
+  it('renders the icon only on unread session rows and keeps columns aligned', async () => {
+    const dashboard = await makeDashboard(
       [
         makeSession({ pid: 1, projectName: 'bell-proj', unread: true }),
         makeSession({ pid: 2, projectName: 'plain-proj' }),
@@ -778,8 +895,8 @@ describe('Dashboard unread icon', () => {
     dashboard.dispose()
   })
 
-  it('aligns the header with data rows when the unread symbol is set', () => {
-    const dashboard = makeDashboard(
+  it('aligns the header with data rows when the unread symbol is set', async () => {
+    const dashboard = await makeDashboard(
       [
         makeSession({ pid: 1, projectName: 'bell-proj', unread: true }),
         makeSession({ pid: 2, projectName: 'plain-proj' }),
@@ -802,8 +919,8 @@ describe('Dashboard unread icon', () => {
     dashboard.dispose()
   })
 
-  it('aligns the header with data rows when the unread symbol is empty', () => {
-    const dashboard = makeDashboard([
+  it('aligns the header with data rows when the unread symbol is empty', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ pid: 1, projectName: 'bell-proj', unread: true }),
     ])
     const rows = dashboard.render(200).map(stripAnsi)
@@ -816,8 +933,8 @@ describe('Dashboard unread icon', () => {
     dashboard.dispose()
   })
 
-  it('does not truncate the last column when the unread symbol is set', () => {
-    const dashboard = makeDashboard(
+  it('does not truncate the last column when the unread symbol is set', async () => {
+    const dashboard = await makeDashboard(
       [makeSession({ pid: 1, projectName: 'proj', unread: true })],
       { notifySymbol: '🔔' },
     )
@@ -830,8 +947,8 @@ describe('Dashboard unread icon', () => {
     dashboard.dispose()
   })
 
-  it('keeps the empty-symbol column as a placeholder when the unread symbol is empty', () => {
-    const dashboard = makeDashboard([
+  it('keeps the empty-symbol column as a placeholder when the unread symbol is empty', async () => {
+    const dashboard = await makeDashboard([
       makeSession({ pid: 1, projectName: 'bell-proj', unread: true }),
     ])
     const rows = dashboard.render(200).map(stripAnsi)

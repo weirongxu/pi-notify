@@ -17,7 +17,7 @@ type ActivityStatePrefix = (typeof ACTIVITY_EVENT_PREFIXES)[number][1]
 export const ACTIVITY_STATE_PREFIXES: readonly ActivityStatePrefix[] =
   ACTIVITY_EVENT_PREFIXES.map(([, prefix]) => prefix)
 
-const BASE_STATES = ['running', 'idle'] as const
+const BASE_STATES = ['running', 'idle', 'dead'] as const
 
 export type SessionState =
   (typeof BASE_STATES)[number] | `${ActivityStatePrefix}${string}`

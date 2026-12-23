@@ -8,7 +8,13 @@ import {
 } from '@earendil-works/pi-tui'
 
 export type ThemeColor =
-  'borderAccent' | 'dim' | 'syntaxKeyword' | 'success' | 'muted' | 'text'
+  | 'borderAccent'
+  | 'dim'
+  | 'syntaxKeyword'
+  | 'success'
+  | 'muted'
+  | 'error'
+  | 'text'
 
 export interface Theme {
   fg(color: ThemeColor, text: string): string
@@ -21,6 +27,7 @@ const ROLE_STYLES: Record<ThemeColor, TextStyle> = {
   syntaxKeyword: { fg: parseColor('#d787ff') },
   success: { fg: parseColor('#5fd75f') },
   muted: { fg: parseColor('#808080') },
+  error: { fg: parseColor('#ff5f5f') },
   text: {},
 }
 
