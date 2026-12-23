@@ -128,6 +128,15 @@ describe('readState', () => {
     )
     expect(readState().sessions).toEqual({ x: undefined })
   })
+
+  it('skips writing when existing state file is unrecognized', async () => {
+    const content = '{"future":"format"}'
+    writeFileSync(STATE_FILE, content, 'utf8')
+
+    await removePidRecords([999999])
+
+    expect(readFileSync(STATE_FILE, 'utf8')).toBe(content)
+  })
 })
 
 describe('isProcessAlive', () => {

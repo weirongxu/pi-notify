@@ -99,6 +99,7 @@ describe('Dashboard render clipping', () => {
     const footer = visible.filter((l) => l.startsWith('['))
     expect(footer).toEqual([
       '[j/k/↑↓] move',
+      '[g/G] top/bottom',
       '[enter] jump',
       '[space] star',
       '[x] kill',
@@ -112,7 +113,7 @@ describe('Dashboard render clipping', () => {
   it('keeps two units on one line when they fit the width exactly', () => {
     const dashboard = makeDashboard([makeSession({})])
     const unitA = '[j/k/↑↓] move'
-    const unitB = '[enter] jump'
+    const unitB = '[g/G] top/bottom'
     const exactWidth =
       visibleWidth(unitA) + visibleWidth(' · ') + visibleWidth(unitB)
     const footer = dashboard
@@ -126,7 +127,7 @@ describe('Dashboard render clipping', () => {
   it('wraps the next unit when the exact fit is one column short', () => {
     const dashboard = makeDashboard([makeSession({})])
     const unitA = '[j/k/↑↓] move'
-    const unitB = '[enter] jump'
+    const unitB = '[g/G] top/bottom'
     const narrowWidth =
       visibleWidth(unitA) + visibleWidth(' · ') + visibleWidth(unitB) - 1
     const footer = dashboard
@@ -134,7 +135,7 @@ describe('Dashboard render clipping', () => {
       .map(stripAnsi)
       .filter((l) => l.startsWith('['))
     expect(footer[0]).toBe(unitA)
-    expect(footer[1]).toBe(`${unitB} · [space] star`)
+    expect(footer[1]).toBe(`${unitB} · [enter] jump`)
     dashboard.dispose()
   })
 

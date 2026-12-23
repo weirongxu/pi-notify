@@ -156,6 +156,8 @@ export function readState(): DashboardState {
   }
 }
 
+// NOTE: must stay forward-compatible: new fields may be added to DashboardState,
+// so updaters must not drop unknown fields.
 async function withState(
   apply: (state: DashboardState) => DashboardState | undefined,
 ): Promise<DashboardState | undefined> {
@@ -171,7 +173,11 @@ async function withState(
   })
 
   try {
-    const newState = apply(readState())
+    const current: DashboardState | undefined = existsSync(STATE_FILE)
+      ? parseState(readFileSync(STATE_FILE, 'utf8'))
+      : { version: 2, sessions: {} }
+    if (current === undefined) return undefined
+    const newState = apply(current)
     if (newState === undefined) return undefined
     writeFileSync(STATE_TMP_FILE, JSON.stringify(newState, null, 2), 'utf8')
     renameSync(STATE_TMP_FILE, STATE_FILE)
