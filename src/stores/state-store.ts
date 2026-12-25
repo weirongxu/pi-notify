@@ -1,3 +1,4 @@
+import { mkdir, rmdir, rmdirSync, stat, utimes } from 'node:fs'
 import {
   existsSync,
   mkdirSync,
@@ -78,6 +79,17 @@ export interface DashboardState {
 }
 
 const LOCK_RETRY_INTERVAL_MS = 50
+
+// NOTE: must stay a plain object -- proper-lockfile caches mtime precision on it via
+// Object.defineProperty; Bun's compiled binary exposes fs as a read-only Proxy and crashes
+// when that cache is read back on the next lock.
+const lockFs = {
+  mkdir,
+  stat,
+  utimes,
+  rmdir,
+  rmdirSync,
+}
 const LOCK_MAX_RETRIES = 20
 
 export function ensureStateDir(): void {
@@ -157,6 +169,7 @@ async function withState(
 ): Promise<DashboardState | undefined> {
   ensureStateDir()
   const release = await lockfile.lock(STATE_FILE, {
+    fs: lockFs,
     realpath: false,
     stale: 30000,
     retries: {
